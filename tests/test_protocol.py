@@ -1,0 +1,284 @@
+"""Offline tests for the M7200 client and the sensor table.
+
+The crypto is the part worth pinning: a wrong pad, a mis-chunked RSA block or a
+digest built from the wrong string all fail the same way from outside — the
+modem simply refuses to log in — so a wire capture tells you nothing about
+which one it was.
+
+Needs `cryptography` and nothing else. No Home Assistant, no modem::
+
+    python3 tests/test_protocol.py
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import importlib.util
+import json
+import sys
+import types
+import re
+import urllib.parse
+from pathlib import Path
+
+# Load the modules without importing the package (its __init__ pulls in HA).
+_PKG = Path(__file__).resolve().parents[1] / "custom_components" / "tplink_m7200"
+_pkg = types.ModuleType("m7")
+_pkg.__path__ = [str(_PKG)]  # type: ignore[attr-defined]
+sys.modules["m7"] = _pkg
+
+
+def _load(name):
+    spec = importlib.util.spec_from_file_location(f"m7.{name}", _PKG / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[f"m7.{name}"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+api = _load("api")
+
+from cryptography.hazmat.primitives.asymmetric import padding, rsa  # noqa: E402
+
+
+# --- crypto ---------------------------------------------------------------
+
+
+def test_padding_round_trips_including_the_exact_block():
+    """PKCS#7 must add a whole block when the input already fits exactly.
+
+    Padding nothing onto a 16-byte input is the classic version of this bug:
+    it round-trips locally, because _unpad then eats the last real byte, and
+    only the modem notices.
+    """
+    for size in (0, 1, 15, 16, 17, 31, 32):
+        padded = api._pad(b"x" * size)
+        assert len(padded) % 16 == 0, size
+        assert len(padded) > size, f"{size}: no padding added"
+        assert api._unpad(padded) == b"x" * size, size
+    assert len(api._pad(b"x" * 16)) == 32
+
+
+def test_session_key_survives_urlencoding():
+    """The key and IV are sent as urlencoded form values, not as base64.
+
+    Hence digits only: 16 random *bytes* would need escaping, and the modem
+    reads the field back raw.
+    """
+    for _ in range(50):
+        k = api._rand16()
+        assert len(k) == 16
+        assert k.isdigit(), k
+        assert urllib.parse.quote(k) == k.decode()
+
+
+def test_aes_round_trip():
+    """Encrypt/decrypt with a fixed session key, as login does."""
+    client = api.M7200Client("pw", host="127.0.0.1")
+    client._key, client._iv = b"0123456789012345", b"5432109876543210"
+    payload = json.dumps({"module": "status", "action": 0})
+    assert client._aes_dec(client._aes_enc(payload)) == payload
+    # Non-ASCII must survive too — operator names are not always Latin-1.
+    assert client._aes_dec(client._aes_enc("Ω 中 é")) == "Ω 中 é"
+
+
+def _rsa_round_trip(key, params):
+    """Sign ``params`` with ``key``'s public half, then decrypt block by block.
+
+    Mirrors what the modem does: it splits the hex blob into keylen-sized
+    blocks, decrypts each, and concatenates.
+    """
+    numbers = key.public_key().public_numbers()
+    client = api.M7200Client("pw", host="127.0.0.1")
+    client._rsa = (numbers.n, numbers.e)
+    signed = bytes.fromhex(client._rsa_sign(params))
+
+    keylen = (numbers.n.bit_length() + 7) // 8
+    assert len(signed) % keylen == 0, "not a whole number of RSA blocks"
+    plain = b"".join(
+        key.decrypt(signed[i : i + keylen], padding.PKCS1v15())
+        for i in range(0, len(signed), keylen)
+    )
+    return plain, len(signed) // keylen
+
+
+def test_rsa_sign_round_trips_a_real_login_payload():
+    """The params a login actually sends must survive signing unchanged."""
+    key = rsa.generate_private_key(public_exponent=65537, key_size=1024)
+    params = {"key": "1" * 16, "iv": "2" * 16, "h": "a" * 32, "s": 12345}
+    plain, _ = _rsa_round_trip(key, params)
+    assert plain == urllib.parse.urlencode(params).encode()
+
+
+def test_rsa_sign_chunks_payloads_longer_than_one_block():
+    """Over keylen-11 bytes the blob must be split and concatenated, not truncated.
+
+    PKCS#1 v1.5 caps a block at keylen-11, so a long payload has to span
+    several. The modem joins them back, and getting the chunk size wrong loses
+    everything past the first block — silently, because the device just refuses
+    the login.
+    """
+    key = rsa.generate_private_key(public_exponent=65537, key_size=1024)
+    block = (key.key_size // 8) - 11
+    # Deliberately oversized so it cannot fit in one block whatever the key.
+    params = {"key": "1" * 16, "iv": "2" * 16, "h": "a" * (block * 2), "s": 1}
+    plain, blocks = _rsa_round_trip(key, params)
+    assert blocks > 1, "payload did not span multiple blocks"
+    assert plain == urllib.parse.urlencode(params).encode()
+
+
+def test_login_sends_the_right_digest_and_gets_a_token():
+    """Drive a whole login against a fake modem and inspect what it sent.
+
+    Two different hashes go out in the same request and swapping them is easy:
+    the *digest* is md5("<password>:<nonce>") and proves knowledge of the
+    password for this session, while the signed `h` field is md5("admin<pw>").
+    Getting either wrong looks identical from outside — the modem just refuses.
+    """
+    pw, nonce = "secret", "abcd1234"
+    key = rsa.generate_private_key(public_exponent=65537, key_size=1024)
+    numbers = key.public_key().public_numbers()
+    sent = {}
+
+    client = api.M7200Client(pw, host="127.0.0.1")
+
+    def fake_post(path, fields):
+        if "sign" not in fields:  # step 1: handshake
+            return base64.b64encode(
+                json.dumps(
+                    {
+                        "seqNum": "100",
+                        "rsaMod": f"{numbers.n:x}",
+                        "rsaPubKey": f"{numbers.e:x}",
+                        "nonce": nonce,
+                    }
+                ).encode()
+            ).decode()
+        sent.update(fields)  # step 2: what the client actually transmits
+        return client._aes_enc(json.dumps({"token": "tok123"}))
+
+    client._post = fake_post
+    assert client.login() == "tok123"
+
+    body = json.loads(client._aes_dec(sent["data"]))
+    assert body["digest"] == hashlib.md5(f"{pw}:{nonce}".encode()).hexdigest()
+    assert body["digest"] != hashlib.md5(f"{nonce}:{pw}".encode()).hexdigest()
+
+    keylen = (numbers.n.bit_length() + 7) // 8
+    blob = bytes.fromhex(sent["sign"])
+    signed = b"".join(
+        key.decrypt(blob[i : i + keylen], padding.PKCS1v15())
+        for i in range(0, len(blob), keylen)
+    )
+    params = dict(urllib.parse.parse_qsl(signed.decode()))
+    assert params["h"] == hashlib.md5(f"admin{pw}".encode()).hexdigest()
+    assert params["key"] == client._key.decode()
+    assert params["iv"] == client._iv.decode()
+    # seq is the handshake's seqNum plus the encrypted body's length.
+    assert int(params["s"]) == 100 + len(sent["data"])
+
+
+def test_auth_handshake_rejects_a_malformed_reply():
+    """A garbled step-1 reply must raise M7200Error, not ValueError/KeyError."""
+    client = api.M7200Client("pw", host="127.0.0.1")
+    client._post = lambda path, fields: base64.b64encode(b'{"nonce": "x"}').decode()
+    try:
+        client.login()
+    except api.M7200Error as err:
+        assert "bad auth handshake" in str(err), err
+    else:
+        raise AssertionError("missing seqNum was accepted")
+
+
+# --- sensor table ---------------------------------------------------------
+#
+# sensor.py imports Home Assistant, so it is read as source rather than
+# imported. That still catches the bug worth catching: a row whose
+# translation_key has no entry in strings.json is an unnamed entity plus a log
+# error, and only on hardware that reports that field.
+
+_SRC = (_PKG / "sensor.py").read_text()
+# Only the table entries, which are one per line and indented — not the class
+# statement, which also spells "M7SensorDesc(".
+_RAW_ROWS = re.findall(r"^    M7SensorDesc\((.*)\),$", _SRC, re.M)
+_SENSOR_ROWS = [dict(re.findall(r'(\w+)="([^"]*)"', row)) for row in _RAW_ROWS]
+assert _SENSOR_ROWS, "no sensor rows parsed out of sensor.py"
+assert all("key" in r for r in _SENSOR_ROWS), "a parsed row has no key="
+
+
+def test_rssi_zero_is_not_a_reading():
+    """0 dBm is 1 mW at the antenna — no modem reports it; it means "unknown".
+
+    Seen interleaved between valid readings, so without this the history shows
+    a spike to 0 every few polls.
+    """
+    assert api._rssi(0) is None
+    assert api._rssi("0") is None
+    assert api._rssi(-95) == -95
+    assert api._rssi("-95.0") == -95
+
+
+def test_snr_is_decidecibels():
+    """Raw values are always even across the observed samples: 0.2 dB steps."""
+    assert api._snr(256) == 25.6
+    assert api._snr("-58") == -5.8
+    assert api._snr(0) == 0
+
+
+def test_ipv6_sentinels_become_none():
+    """The firmware signals "no IPv6" with an IPv4 zero address, among others."""
+    for empty in ("", "0.0.0.0", "::", "0:0:0:0:0:0:0:0", "  ::  "):
+        assert api._ip6(empty) is None, empty
+    assert api._ip6("2001:db8::1") == "2001:db8::1"
+
+
+def test_unknown_enum_codes_are_shown_not_swallowed():
+    """A firmware that grows a new code should surface it, not read as blank."""
+    net = api._mapper(api._NETWORK_TYPE)
+    assert net(3) == "4G (LTE)"
+    assert net("3") == "4G (LTE)"
+    assert net(99) == "unknown (99)"
+
+
+def test_every_sensor_has_a_unique_key_and_a_translation():
+    """A key with no name in strings.json is an unnamed entity and a log error.
+
+    It only shows up on hardware that reports that field, which is exactly the
+    kind of gap that ships.
+    """
+    keys = [r["key"] for r in _SENSOR_ROWS]
+    assert len(keys) == len(set(keys)), "duplicate sensor keys"
+
+    strings = json.loads((_PKG / "strings.json").read_text())["entity"]["sensor"]
+    icons = json.loads((_PKG / "icons.json").read_text())["entity"]["sensor"]
+    for row in _SENSOR_ROWS:
+        assert "translation_key" in row, f"{row['key']}: no translation_key"
+        assert row["translation_key"] in strings, f"{row['key']}: no name"
+    assert set(icons) <= set(strings), set(icons) - set(strings)
+
+    # strings.json and its en.json copy must not drift apart.
+    assert (_PKG / "strings.json").read_text() == (
+        _PKG / "translations" / "en.json"
+    ).read_text()
+
+
+def test_sensor_paths_are_all_reachable_from_a_status_payload():
+    """Every path is rooted in a top-level section the modem actually returns."""
+    sections = {"wan", "connectedDevices", "message", "battery"}
+    for row, raw in zip(_SENSOR_ROWS, _RAW_ROWS, strict=True):
+        section = re.search(r'path=\("(\w+)"', raw)
+        assert section, f"{row['key']}: no path"
+        assert section.group(1) in sections, f"{row['key']}: {section.group(1)}"
+
+
+def _main():
+    tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
+    for test in tests:
+        test()
+        print(f"ok  {test.__name__}")
+    print(f"\n{len(tests)} passed")
+
+
+if __name__ == "__main__":
+    _main()

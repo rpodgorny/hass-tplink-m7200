@@ -26,6 +26,7 @@ from homeassistant.const import (
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
+from .api import _CONNECT_STATUS, _NETWORK_TYPE, _ip6, _mapper, _num, _rssi, _snr
 from .coordinator import M7200ConfigEntry
 from .entity import M7200Entity
 
@@ -50,48 +51,6 @@ _speed = dict(
 class M7SensorDesc(SensorEntityDescription):
     path: tuple[str, ...] = ()  # nested lookup into the status dict
     convert: Callable[[Any], Any] | None = None
-
-
-def _num(v: Any) -> float:
-    return int(float(v))  # counters/speeds arrive as float-strings
-
-
-# Firmware enums (from the M7200 web UI login.min.js).
-_NETWORK_TYPE = {
-    0: "No service", 1: "2G (GSM)", 2: "3G (WCDMA)", 3: "4G (LTE)",
-    4: "TD-SCDMA", 5: "CDMA 1x", 6: "CDMA EVDO", 7: "4G+ (LTE+)",
-}
-_CONNECT_STATUS = {
-    0: "Disabled", 1: "Disconnected", 2: "Connecting", 3: "Disconnecting", 4: "Connected",
-}
-_YESNO = {0: "No", 1: "Yes"}
-
-
-def _mapper(table: dict[int, str]) -> Callable[[Any], str]:
-    return lambda v: table.get(int(v), f"unknown ({v})")
-
-
-# The firmware reports "no IPv6 assigned" using the IPv4 sentinel 0.0.0.0.
-_NO_IP6 = {"", "0.0.0.0", "::", "0:0:0:0:0:0:0:0"}
-
-
-def _ip6(v: Any) -> str | None:
-    s = str(v).strip()
-    return None if s in _NO_IP6 else s
-
-
-def _rssi(v: Any) -> int | None:
-    """0 is the firmware's "not measured" marker — 0 dBm is 1 mW at the
-    antenna, which no modem reports. Seen interleaved between valid readings."""
-    n = int(float(v))
-    return None if n == 0 else n
-
-
-def _snr(v: Any) -> float:
-    """Decidecibels. Always even across 3781 observed samples, i.e. 0.2 dB
-    quantisation, spanning -58..256 raw = -5.8..25.6 dB — the LTE SINR range.
-    Correlates +0.49 with RSRQ and +0.46 with RSRP."""
-    return int(float(v)) / 10
 
 
 SENSORS: tuple[M7SensorDesc, ...] = (
