@@ -18,5 +18,66 @@
     "abort": {
       "already_configured": "This modem is already configured"
     }
+  },
+  "entity": {
+    "sensor": {
+      "band": {
+        "name": "LTE band"
+      },
+      "battery": {
+        "name": "Battery"
+      },
+      "connect_status": {
+        "name": "Connection status"
+      },
+      "connected_devices": {
+        "name": "Connected devices"
+      },
+      "network_type": {
+        "name": "Network type"
+      },
+      "operator": {
+        "name": "Home operator"
+      },
+      "roaming": {
+        "name": "Roaming"
+      },
+      "rsrp": {
+        "name": "RSRP"
+      },
+      "rsrq": {
+        "name": "RSRQ"
+      },
+      "rssi": {
+        "name": "RSSI"
+      },
+      "rx_speed": {
+        "name": "Download speed"
+      },
+      "signal": {
+        "name": "Signal strength"
+      },
+      "snr": {
+        "name": "SNR"
+      },
+      "today_data": {
+        "name": "Today data"
+      },
+      "total_data": {
+        "name": "Total data"
+      },
+      "tx_speed": {
+        "name": "Upload speed"
+      },
+      "unread_sms": {
+        "name": "Unread SMS"
+      },
+      "wan_ip": {
+        "name": "WAN IP"
+      },
+      "wan_ipv6": {
+        "name": "WAN IPv6"
+      }
+    }
   }
 }

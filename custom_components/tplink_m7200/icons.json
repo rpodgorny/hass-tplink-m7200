@@ -1,0 +1,39 @@
+{
+  "entity": {
+    "sensor": {
+      "connect_status": {
+        "default": "mdi:wan"
+      },
+      "connected_devices": {
+        "default": "mdi:devices"
+      },
+      "network_type": {
+        "default": "mdi:antenna"
+      },
+      "operator": {
+        "default": "mdi:sim"
+      },
+      "roaming": {
+        "default": "mdi:earth"
+      },
+      "rx_speed": {
+        "default": "mdi:download-network"
+      },
+      "signal": {
+        "default": "mdi:signal"
+      },
+      "tx_speed": {
+        "default": "mdi:upload-network"
+      },
+      "unread_sms": {
+        "default": "mdi:message-text"
+      },
+      "wan_ip": {
+        "default": "mdi:ip"
+      },
+      "wan_ipv6": {
+        "default": "mdi:ip"
+      }
+    }
+  }
+}
