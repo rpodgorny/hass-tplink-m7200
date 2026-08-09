@@ -26,13 +26,11 @@ class M7200Coordinator(DataUpdateCoordinator):
 
     async def _async_update_data(self) -> dict:
         try:
-            return await self.hass.async_add_executor_job(self._fetch)
+            # ponytail: re-login every cycle — no token-TTL tracking. If the
+            # device rate-limits logins, cache self.client.token and re-login
+            # only on error. status alone carries signal, data counters,
+            # speeds, battery, etc.
+            await self.client.login()
+            return await self.client.get_status()
         except M7200Error as err:
             raise UpdateFailed(str(err)) from err
-
-    def _fetch(self) -> dict:
-        # ponytail: re-login every cycle — no token-TTL tracking. If the device
-        # rate-limits logins, cache self.client.token and re-login only on error.
-        # status alone carries signal, data counters, speeds, battery, etc.
-        self.client.login()
-        return self.client.get_status()

@@ -2,6 +2,12 @@
 
 Ported from the (PHP) reference lib mt-ks/tp-link-m7200-api.
 
+Async throughout: Home Assistant runs on asyncio and its quality scale asks
+that a dependency does too, so the transport is aiohttp and the session is
+passed in rather than created here. The AES/RSA work stays synchronous — it is
+microseconds of CPU, not I/O, so pushing it to a thread would cost more in
+context switching than it saves.
+
 Auth scheme: the device hands out a per-session RSA public key + nonce + seq.
 We invent an AES-128-CBC session key/iv, RSA-sign a small param block carrying
 them, and from then on every call ships an AES-encrypted `data` blob plus that
@@ -18,8 +24,9 @@ import json
 import secrets
 import string
 import urllib.parse
-import urllib.request
 from typing import Any
+
+import aiohttp
 
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
@@ -94,7 +101,16 @@ def _unpad(b: bytes) -> bytes:
 
 
 class M7200Client:
-    def __init__(self, password: str, host: str = DEFAULT_HOST, timeout: int = 10):
+    def __init__(
+        self,
+        password: str,
+        host: str = DEFAULT_HOST,
+        timeout: int = 10,
+        session: aiohttp.ClientSession | None = None,
+    ):
+        # The session is injected so Home Assistant's shared one is reused; the
+        # modem sets no cookies, so there is nothing to keep separate.
+        self._session = session
         self._pw = password
         self._base = f"http://{host}/cgi-bin"
         self._timeout = timeout
@@ -127,22 +143,25 @@ class M7200Client:
         return out.hex()
 
     # --- transport --------------------------------------------------------
-    def _post(self, path: str, fields: dict) -> str:
-        req = urllib.request.Request(
-            f"{self._base}/{path}",
-            data=json.dumps(fields).encode(),
-            headers={"Content-Type": "application/json", "User-Agent": "okhttp/3.11.0"},
-        )
+    async def _post(self, path: str, fields: dict) -> str:
+        if self._session is None:
+            raise M7200Error("no aiohttp session was given to the client")
         try:
-            with urllib.request.urlopen(req, timeout=self._timeout) as r:
-                return r.read().decode()
-        except OSError as err:
+            async with self._session.post(
+                f"{self._base}/{path}",
+                data=json.dumps(fields).encode(),
+                headers={"Content-Type": "application/json", "User-Agent": "okhttp/3.11.0"},
+                timeout=aiohttp.ClientTimeout(total=self._timeout),
+            ) as r:
+                r.raise_for_status()
+                return await r.text()
+        except (aiohttp.ClientError, TimeoutError) as err:
             raise M7200Error(f"POST {path} failed: {err}") from err
 
     # --- api --------------------------------------------------------------
-    def login(self) -> str:
+    async def login(self) -> str:
         # step 1: fetch nonce / rsa key / seq (plain base64, not encrypted)
-        r = self._post(
+        r = await self._post(
             "auth_cgi",
             {"data": base64.b64encode(
                 json.dumps({"module": "authenticator", "action": 0}).encode()
@@ -168,14 +187,14 @@ class M7200Client:
             "h": hashlib.md5(f"admin{self._pw}".encode()).hexdigest(),
             "s": self._seq + len(data),
         })
-        r = self._post("auth_cgi", {"data": data, "sign": sign})
+        r = await self._post("auth_cgi", {"data": data, "sign": sign})
         try:
             self.token = json.loads(self._aes_dec(r))["token"]
         except (ValueError, KeyError) as err:
             raise M7200Error("login failed (wrong password?)") from err
         return self.token
 
-    def invoke(self, module: str, action: int, data=None) -> dict:
+    async def invoke(self, module: str, action: int, data=None) -> dict:
         payload = {"token": self.token, "module": module, "action": action}
         if data is not None:
             payload["data"] = data
@@ -184,20 +203,20 @@ class M7200Client:
             "h": hashlib.md5(f"admin{self._pw}".encode()).hexdigest(),
             "s": self._seq + len(enc),
         })
-        r = self._post("web_cgi", {"data": enc, "sign": sign})
+        r = await self._post("web_cgi", {"data": enc, "sign": sign})
         try:
             return json.loads(self._aes_dec(r))
         except ValueError as err:
             raise M7200Error(f"{module}/{action} decode failed: {err}") from err
 
-    def get_status(self) -> dict:
-        return self.invoke("status", 0)
+    async def get_status(self) -> dict:
+        return await self.invoke("status", 0)
 
-    def get_flowstat(self) -> dict:
-        return self.invoke("flowstat", 0)
+    async def get_flowstat(self) -> dict:
+        return await self.invoke("flowstat", 0)
 
-    def reboot(self) -> dict:
-        return self.invoke("reboot", 0)
+    async def reboot(self) -> dict:
+        return await self.invoke("reboot", 0)
 
 
 def _demo() -> None:

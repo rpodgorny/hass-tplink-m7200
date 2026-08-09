@@ -5,13 +5,14 @@ digest built from the wrong string all fail the same way from outside — the
 modem simply refuses to log in — so a wire capture tells you nothing about
 which one it was.
 
-Needs `cryptography` and nothing else. No Home Assistant, no modem::
+Needs `cryptography` and `aiohttp`, nothing else. No Home Assistant, no modem::
 
     python3 tests/test_protocol.py
 """
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import importlib.util
@@ -143,7 +144,7 @@ def test_login_sends_the_right_digest_and_gets_a_token():
 
     client = api.M7200Client(pw, host="127.0.0.1")
 
-    def fake_post(path, fields):
+    async def fake_post(path, fields):
         if "sign" not in fields:  # step 1: handshake
             return base64.b64encode(
                 json.dumps(
@@ -159,7 +160,7 @@ def test_login_sends_the_right_digest_and_gets_a_token():
         return client._aes_enc(json.dumps({"token": "tok123"}))
 
     client._post = fake_post
-    assert client.login() == "tok123"
+    assert asyncio.run(client.login()) == "tok123"
 
     body = json.loads(client._aes_dec(sent["data"]))
     assert body["digest"] == hashlib.md5(f"{pw}:{nonce}".encode()).hexdigest()
@@ -182,9 +183,13 @@ def test_login_sends_the_right_digest_and_gets_a_token():
 def test_auth_handshake_rejects_a_malformed_reply():
     """A garbled step-1 reply must raise M7200Error, not ValueError/KeyError."""
     client = api.M7200Client("pw", host="127.0.0.1")
-    client._post = lambda path, fields: base64.b64encode(b'{"nonce": "x"}').decode()
+
+    async def fake_post(path, fields):
+        return base64.b64encode(b'{"nonce": "x"}').decode()
+
+    client._post = fake_post
     try:
-        client.login()
+        asyncio.run(client.login())
     except api.M7200Error as err:
         assert "bad auth handshake" in str(err), err
     else:

@@ -6,6 +6,8 @@ import voluptuous as vol
 from homeassistant.config_entries import ConfigFlow
 from homeassistant.const import CONF_HOST, CONF_PASSWORD
 
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+
 from .api import M7200Client, M7200Error
 from .const import DEFAULT_HOST, DOMAIN
 
@@ -14,9 +16,13 @@ class M7200ConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_user(self, user_input=None):
         errors = {}
         if user_input is not None:
-            client = M7200Client(user_input[CONF_PASSWORD], user_input[CONF_HOST])
+            client = M7200Client(
+                user_input[CONF_PASSWORD],
+                user_input[CONF_HOST],
+                session=async_get_clientsession(self.hass),
+            )
             try:
-                await self.hass.async_add_executor_job(client.login)
+                await client.login()
             except M7200Error:
                 errors["base"] = "cannot_connect"
             else:

@@ -39,5 +39,5 @@ jobs:
           python-version: "3.12"
       # The client's crypto is exercised for real, so this needs the same
       # library the integration does — but no Home Assistant.
-      - run: pip install cryptography
+      - run: pip install aiohttp cryptography
       - run: python3 tests/test_protocol.py

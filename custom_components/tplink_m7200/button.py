@@ -29,4 +29,5 @@ class M7200RebootButton(M7200Entity, ButtonEntity):
 
     async def async_press(self) -> None:
         client = self.coordinator.client
-        await self.hass.async_add_executor_job(lambda: (client.login(), client.reboot()))
+        await client.login()
+        await client.reboot()
