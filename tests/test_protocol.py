@@ -12,7 +12,9 @@ Needs `cryptography` and `aiohttp`, nothing else. No Home Assistant, no modem::
 
 from __future__ import annotations
 
+import ast
 import asyncio
+import builtins
 import base64
 import hashlib
 import importlib.util
@@ -244,6 +246,42 @@ def test_unknown_enum_codes_are_shown_not_swallowed():
     assert net(3) == "4G (LTE)"
     assert net("3") == "4G (LTE)"
     assert net(99) == "unknown (99)"
+
+
+def test_sensor_module_has_no_undefined_names():
+    """Every name sensor.py uses must be imported or defined in it.
+
+    This is the test that should have existed already. Moving the payload
+    decoders to api.py rebuilt sensor.py's import list by hand and dropped
+    `_YESNO`, which only the `roaming` row uses. Nothing caught it: the table is
+    inspected as *source* here rather than imported, precisely because sensor.py
+    pulls in Home Assistant — so the module was never executed by the suite, and
+    the NameError surfaced on a live instance as
+    `ImportError: Exception importing custom_components.tplink_m7200.sensor`,
+    with the whole integration failing to set up.
+
+    Static because importing is not an option; a miniature pyflakes is enough to
+    close the gap.
+    """
+    tree = ast.parse(_SRC)
+    bound = set(dir(builtins)) | {"__name__", "__file__", "annotations"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            bound |= {a.asname or a.name for a in node.names}
+        elif isinstance(node, ast.Import):
+            bound |= {(a.asname or a.name).split(".")[0] for a in node.names}
+        elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            bound.add(node.name)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            bound.add(node.id)
+        elif isinstance(node, ast.arg):
+            bound.add(node.arg)
+
+    used = {
+        n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)
+    }
+    missing = sorted(used - bound)
+    assert not missing, f"sensor.py uses undefined names: {missing}"
 
 
 def test_every_sensor_has_a_unique_key_and_a_translation():

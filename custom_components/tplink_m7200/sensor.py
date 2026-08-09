@@ -26,7 +26,16 @@ from homeassistant.const import (
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .api import _CONNECT_STATUS, _NETWORK_TYPE, _ip6, _mapper, _num, _rssi, _snr
+from .api import (
+    _CONNECT_STATUS,
+    _NETWORK_TYPE,
+    _YESNO,
+    _ip6,
+    _mapper,
+    _num,
+    _rssi,
+    _snr,
+)
 from .coordinator import M7200ConfigEntry
 from .entity import M7200Entity
 
