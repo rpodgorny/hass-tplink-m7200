@@ -216,26 +216,28 @@ def _payload(**overrides):
 
 
 def test_a_status_payload_decodes_to_readings():
+    """The fixture is a real M7200 (EU) v4.0 / FW 4.0.5 Build 251209 payload,
+    captured with tools/dump.py and redacted."""
     assert status.decode(_payload()).readings == {
-        "signal": 3,
+        "signal": 2,
         "network_type": "4G (LTE)",
         "connect_status": "Connected",
         "roaming": "No",
-        "operator": "Example Mobile",
+        "operator": "O2.CZ",
         "wan_ip": "10.20.30.40",
         "wan_ipv6": "2001:db8::1",
-        "total_data": 123456789,
-        "today_data": 1048576,
-        "rx_speed": 2048,
-        "tx_speed": 512,
-        "connected_devices": 2,
+        "total_data": 99016871199,
+        "today_data": 721715367,
+        "rx_speed": 376,
+        "tx_speed": 282,
+        "connected_devices": 0,
         "unread_sms": 1,
-        "battery": 87,
-        "rssi": -71,
-        "rsrp": -98,
-        "rsrq": -11,
-        "snr": 12.4,
-        "band": "B20",
+        "battery": 100,
+        "rssi": -57,
+        "rsrp": -88,
+        "rsrq": -14,
+        "snr": 3.4,
+        "band": 3,
     }
 
 
@@ -247,8 +249,8 @@ def test_readings_come_in_key_order():
 def test_device_identity_comes_from_device_info():
     assert status.decode(_payload()).identity == status.Identity(
         model="M7200",
-        firmware="4.0.5 Build 220101 Rel.1000n",
-        hardware="M7200 4.0",
+        firmware="4.0.5 Build 251209 Rel.1012n",
+        hardware="M7200(EU) v4.0",
         imei="350000000000001",
         mac="00:00:5E:00:53:01",
     )
@@ -394,6 +396,38 @@ def test_every_reading_has_a_translation():
     assert (_PKG / "strings.json").read_text() == (
         _PKG / "translations" / "en.json"
     ).read_text()
+
+
+def _redacted_names():
+    """The string literals in diagnostics.py's TO_REDACT set."""
+    tree = ast.parse((_PKG / "diagnostics.py").read_text())
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id == "TO_REDACT" for t in node.targets
+        ):
+            return {
+                e.value for e in node.value.elts
+                if isinstance(e, ast.Constant) and isinstance(e.value, str)
+            }
+    raise AssertionError("diagnostics.py defines no TO_REDACT")
+
+
+def test_diagnostics_redact_every_identifying_field_a_real_modem_sends():
+    """These are the fields of the real payload in the fixture that identify
+    the subscriber, the SIM, the hardware or the network: what a bug report
+    must not carry. 0.3.1 listed `dns1`/`dns2`, which the modem does not
+    send, and missed `dns1v4` and friends."""
+    identifying = {
+        ("deviceInfo", "mac"), ("deviceInfo", "imei"), ("deviceInfo", "imsi"),
+        ("deviceInfo", "simNumber"),
+        ("wan", "ipv4"), ("wan", "ipv6"),
+        ("wan", "dns1v4"), ("wan", "dns2v4"), ("wan", "dns1v6"), ("wan", "dns2v6"),
+        ("wlan", "ssid"),
+    }
+    for section, field in identifying:
+        assert field in _FIXTURE[section], f"{section}.{field} is not in the payload"
+    missing = {field for _, field in identifying} - _redacted_names()
+    assert not missing, f"diagnostics would leak: {sorted(missing)}"
 
 
 def _main():

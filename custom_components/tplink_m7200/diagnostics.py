@@ -26,6 +26,7 @@ TO_REDACT = {
     "msisdn",
     "simSerial",
     "phoneNumber",
+    "simNumber",
     "spn",
     # hardware identity
     "mac",
@@ -39,6 +40,10 @@ TO_REDACT = {
     "gateway",
     "dns1",
     "dns2",
+    "dns1v4",
+    "dns2v4",
+    "dns1v6",
+    "dns2v6",
     "wan_ip",  # the readings name ipv4/ipv6 by sensor key
     "wan_ipv6",
     "ssid",

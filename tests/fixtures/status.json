@@ -1,30 +1,73 @@
 {
-  "wan": {
-    "signalStrength": "3",
-    "networkType": 3,
-    "connectStatus": 4,
-    "roaming": 0,
-    "operatorName": "Example Mobile",
-    "ipv4": "10.20.30.40",
-    "ipv6": "2001:db8::1",
-    "totalStatistics": "123456789.00",
-    "dailyStatistics": "1048576.00",
-    "rxSpeed": "2048.00",
-    "txSpeed": "512.00",
-    "rssi": -71,
-    "rsrp": -98,
-    "rsrq": -11,
-    "snr": 124,
-    "band": "B20"
-  },
-  "connectedDevices": {"number": "2"},
-  "message": {"unreadMessages": "1"},
-  "battery": {"voltage": 87},
+  "factoryDefault": false,
   "deviceInfo": {
     "model": "M7200",
-    "firmwareVer": "4.0.5 Build 220101 Rel.1000n",
-    "hardwareVer": "M7200 4.0",
+    "hardwareVer": "M7200(EU) v4.0",
+    "firmwareVer": "4.0.5 Build 251209 Rel.1012n",
+    "mac": "00:00:5E:00:53:01",
     "imei": "350000000000001",
-    "mac": "00:00:5E:00:53:01"
-  }
+    "simNumber": "",
+    "imsi": "001010000000001",
+    "productRegion": "EU",
+    "productId": "72000004"
+  },
+  "battery": {
+    "connected": true,
+    "charging": true,
+    "voltage": 100
+  },
+  "wan": {
+    "connectStatus": 4,
+    "ipv4": "10.20.30.40",
+    "dns1v4": "192.0.2.53",
+    "dns2v4": "192.0.2.54",
+    "ipv6": "2001:db8::1",
+    "dns1v6": "2001:db8:53::",
+    "dns2v6": "2001:db8:53::1",
+    "networkType": 3,
+    "roaming": 0,
+    "signalStrength": 2,
+    "registerStatus": 1,
+    "roamingEnabled": true,
+    "totalStatistics": "99016871199.000000",
+    "dailyStatistics": "721715367.000000",
+    "limitation": "0.000000",
+    "enableDataLimit": false,
+    "enablePaymentDay": false,
+    "txSpeed": "282",
+    "rxSpeed": "376",
+    "dataLimit": 0,
+    "simStatus": 5,
+    "operatorName": "O2.CZ",
+    "bandList": [
+      3,
+      -1,
+      -1,
+      -1
+    ],
+    "band": 3,
+    "rsrp": -88,
+    "rsrq": -14,
+    "rssi": -57,
+    "snr": 34
+  },
+  "wlan": {
+    "region": "DE",
+    "enable": 0,
+    "channel": 0,
+    "ssid": "TP-Link_0000",
+    "mode": 1,
+    "bandType": 0
+  },
+  "connectedDevices": {
+    "number": 0
+  },
+  "message": {
+    "unreadMessages": 1
+  },
+  "loginMode": {
+    "version": "2.0",
+    "invalidPassword": false
+  },
+  "result": 0
 }
