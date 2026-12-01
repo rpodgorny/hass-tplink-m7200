@@ -1,4 +1,4 @@
-"""Offline tests for the M7200 client and the sensor table.
+"""Offline tests for the M7200 client, status decoding and the sensor table.
 
 The crypto is the part worth pinning: a wrong pad, a mis-chunked RSA block or a
 digest built from the wrong string all fail the same way from outside — the
@@ -16,6 +16,7 @@ import ast
 import asyncio
 import builtins
 import base64
+import copy
 import hashlib
 import importlib.util
 import json
@@ -41,6 +42,7 @@ def _load(name):
 
 
 api = _load("api")
+status = _load("status")
 
 from cryptography.hazmat.primitives.asymmetric import padding, rsa  # noqa: E402
 
@@ -214,38 +216,106 @@ assert _SENSOR_ROWS, "no sensor rows parsed out of sensor.py"
 assert all("key" in r for r in _SENSOR_ROWS), "a parsed row has no key="
 
 
+# --- status decoding ------------------------------------------------------
+#
+# Everything goes through status.decode(), the same call the coordinator makes.
+
+_FIXTURE = json.loads((Path(__file__).parent / "fixtures" / "status.json").read_text())
+
+
+def _payload(**overrides):
+    """The fixture, with ``section__field=value`` overrides applied."""
+    raw = copy.deepcopy(_FIXTURE)
+    for name, value in overrides.items():
+        section, field = name.split("__")
+        raw[section][field] = value
+    return raw
+
+
+def test_a_status_payload_decodes_to_readings():
+    assert status.decode(_payload()).readings == {
+        "signal": 3,
+        "network_type": "4G (LTE)",
+        "connect_status": "Connected",
+        "roaming": "No",
+        "operator": "Example Mobile",
+        "wan_ip": "10.20.30.40",
+        "wan_ipv6": "2001:db8::1",
+        "total_data": 123456789,
+        "today_data": 1048576,
+        "rx_speed": 2048,
+        "tx_speed": 512,
+        "connected_devices": 2,
+        "unread_sms": 1,
+        "battery": 87,
+        "rssi": -71,
+        "rsrp": -98,
+        "rsrq": -11,
+        "snr": 12.4,
+        "band": "B20",
+    }
+
+
+def test_readings_come_in_key_order():
+    """Entities are created in KEYS order, so readings must cover exactly KEYS."""
+    assert tuple(status.decode(_payload()).readings) == status.KEYS
+
+
+def test_device_identity_comes_from_device_info():
+    assert status.decode(_payload()).identity == status.Identity(
+        model="M7200",
+        firmware="4.0.5 Build 220101 Rel.1000n",
+        hardware="M7200 4.0",
+        imei="350000000000001",
+        mac="00:00:5E:00:53:01",
+    )
+
+
+def test_the_snapshot_keeps_the_raw_payload_for_diagnostics():
+    raw = _payload()
+    assert status.decode(raw).raw is raw
+
+
 def test_rssi_zero_is_not_a_reading():
     """0 dBm is 1 mW at the antenna — no modem reports it; it means "unknown".
 
     Seen interleaved between valid readings, so without this the history shows
     a spike to 0 every few polls.
     """
-    assert api._rssi(0) is None
-    assert api._rssi("0") is None
-    assert api._rssi(-95) == -95
-    assert api._rssi("-95.0") == -95
+    assert status.decode(_payload(wan__rssi=0)).readings["rssi"] is None
+    assert status.decode(_payload(wan__rssi="0")).readings["rssi"] is None
+    assert status.decode(_payload(wan__rssi="-95.0")).readings["rssi"] == -95
 
 
 def test_snr_is_decidecibels():
     """Raw values are always even across the observed samples: 0.2 dB steps."""
-    assert api._snr(256) == 25.6
-    assert api._snr("-58") == -5.8
-    assert api._snr(0) == 0
+    assert status.decode(_payload(wan__snr=256)).readings["snr"] == 25.6
+    assert status.decode(_payload(wan__snr="-58")).readings["snr"] == -5.8
+    assert status.decode(_payload(wan__snr=0)).readings["snr"] == 0
 
 
 def test_ipv6_sentinels_become_none():
     """The firmware signals "no IPv6" with an IPv4 zero address, among others."""
     for empty in ("", "0.0.0.0", "::", "0:0:0:0:0:0:0:0", "  ::  "):
-        assert api._ip6(empty) is None, empty
-    assert api._ip6("2001:db8::1") == "2001:db8::1"
+        assert status.decode(_payload(wan__ipv6=empty)).readings["wan_ipv6"] is None, empty
 
 
 def test_unknown_enum_codes_are_shown_not_swallowed():
     """A firmware that grows a new code should surface it, not read as blank."""
-    net = api._mapper(api._NETWORK_TYPE)
-    assert net(3) == "4G (LTE)"
-    assert net("3") == "4G (LTE)"
-    assert net(99) == "unknown (99)"
+    assert status.decode(_payload(wan__networkType="3")).readings["network_type"] == "4G (LTE)"
+    assert status.decode(_payload(wan__networkType=99)).readings["network_type"] == "unknown (99)"
+
+
+def test_a_malformed_field_blanks_only_its_own_reading():
+    readings = status.decode(_payload(wan__signalStrength="n/a")).readings
+    assert readings["signal"] is None
+    assert readings["network_type"] == "4G (LTE)"
+
+
+def test_an_empty_payload_decodes_to_nothing_rather_than_raising():
+    snapshot = status.decode({"wan": "not a dict"})
+    assert set(snapshot.readings.values()) == {None}
+    assert snapshot.identity == status.Identity()
 
 
 def test_sensor_module_has_no_undefined_names():

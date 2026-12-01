@@ -1,0 +1,30 @@
+{
+  "wan": {
+    "signalStrength": "3",
+    "networkType": 3,
+    "connectStatus": 4,
+    "roaming": 0,
+    "operatorName": "Example Mobile",
+    "ipv4": "10.20.30.40",
+    "ipv6": "2001:db8::1",
+    "totalStatistics": "123456789.00",
+    "dailyStatistics": "1048576.00",
+    "rxSpeed": "2048.00",
+    "txSpeed": "512.00",
+    "rssi": -71,
+    "rsrp": -98,
+    "rsrq": -11,
+    "snr": 124,
+    "band": "B20"
+  },
+  "connectedDevices": {"number": "2"},
+  "message": {"unreadMessages": "1"},
+  "battery": {"voltage": 87},
+  "deviceInfo": {
+    "model": "M7200",
+    "firmwareVer": "4.0.5 Build 220101 Rel.1000n",
+    "hardwareVer": "M7200 4.0",
+    "imei": "350000000000001",
+    "mac": "00:00:5E:00:53:01"
+  }
+}
