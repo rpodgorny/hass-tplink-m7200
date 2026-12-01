@@ -26,7 +26,7 @@ from homeassistant.const import (
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .api import (
+from .status import (
     _CONNECT_STATUS,
     _NETWORK_TYPE,
     _YESNO,
