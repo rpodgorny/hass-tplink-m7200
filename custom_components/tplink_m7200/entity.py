@@ -16,14 +16,14 @@ class M7200Entity(CoordinatorEntity[M7200Coordinator]):
     def __init__(self, coordinator: M7200Coordinator, entry_id: str, key: str) -> None:
         super().__init__(coordinator)
         self._attr_unique_id = f"{entry_id}_{key}"
-        info = (coordinator.data or {}).get("deviceInfo", {})
+        identity = coordinator.data.identity
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, entry_id)},
             manufacturer="TP-Link",
-            model=info.get("model", "M7200"),
+            model=identity.model or "M7200",
             name="TP-Link M7200",
-            sw_version=info.get("firmwareVer"),
-            hw_version=info.get("hardwareVer"),
-            serial_number=info.get("imei"),
-            connections={(CONNECTION_NETWORK_MAC, info["mac"])} if info.get("mac") else set(),
+            sw_version=identity.firmware,
+            hw_version=identity.hardware,
+            serial_number=identity.imei,
+            connections={(CONNECTION_NETWORK_MAC, identity.mac)} if identity.mac else set(),
         )

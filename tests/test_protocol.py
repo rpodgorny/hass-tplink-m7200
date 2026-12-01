@@ -1,4 +1,4 @@
-"""Offline tests for the M7200 client, status decoding and the sensor table.
+"""Offline tests for the M7200 client, status decoding and the HA-bound modules.
 
 The crypto is the part worth pinning: a wrong pad, a mis-chunked RSA block or a
 digest built from the wrong string all fail the same way from outside — the
@@ -22,7 +22,6 @@ import importlib.util
 import json
 import sys
 import types
-import re
 import urllib.parse
 from pathlib import Path
 
@@ -200,22 +199,6 @@ def test_auth_handshake_rejects_a_malformed_reply():
         raise AssertionError("missing seqNum was accepted")
 
 
-# --- sensor table ---------------------------------------------------------
-#
-# sensor.py imports Home Assistant, so it is read as source rather than
-# imported. That still catches the bug worth catching: a row whose
-# translation_key has no entry in strings.json is an unnamed entity plus a log
-# error, and only on hardware that reports that field.
-
-_SRC = (_PKG / "sensor.py").read_text()
-# Only the table entries, which are one per line and indented — not the class
-# statement, which also spells "M7SensorDesc(".
-_RAW_ROWS = re.findall(r"^    M7SensorDesc\((.*)\),$", _SRC, re.M)
-_SENSOR_ROWS = [dict(re.findall(r'(\w+)="([^"]*)"', row)) for row in _RAW_ROWS]
-assert _SENSOR_ROWS, "no sensor rows parsed out of sensor.py"
-assert all("key" in r for r in _SENSOR_ROWS), "a parsed row has no key="
-
-
 # --- status decoding ------------------------------------------------------
 #
 # Everything goes through status.decode(), the same call the coordinator makes.
@@ -318,22 +301,20 @@ def test_an_empty_payload_decodes_to_nothing_rather_than_raising():
     assert snapshot.identity == status.Identity()
 
 
-def test_sensor_module_has_no_undefined_names():
-    """Every name sensor.py uses must be imported or defined in it.
+# --- Home Assistant-bound modules ------------------------------------------
+#
+# Everything except api.py and status.py imports Home Assistant, so the suite
+# cannot execute those modules. They are checked as source, through `ast`.
 
-    This is the test that should have existed already. Moving the payload
-    decoders to api.py rebuilt sensor.py's import list by hand and dropped
-    `_YESNO`, which only the `roaming` row uses. Nothing caught it: the table is
-    inspected as *source* here rather than imported, precisely because sensor.py
-    pulls in Home Assistant — so the module was never executed by the suite, and
-    the NameError surfaced on a live instance as
-    `ImportError: Exception importing custom_components.tplink_m7200.sensor`,
-    with the whole integration failing to set up.
+_HA_BOUND = sorted(
+    p for p in _PKG.glob("*.py") if p.name not in {"api.py", "status.py"}
+)
 
-    Static because importing is not an option; a miniature pyflakes is enough to
-    close the gap.
-    """
-    tree = ast.parse(_SRC)
+
+def _undefined_names(src):
+    """Names a module loads but never imports, defines or binds — a miniature
+    pyflakes. Module-level, so a name bound anywhere counts as bound."""
+    tree = ast.parse(src)
     bound = set(dir(builtins)) | {"__name__", "__file__", "annotations"}
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
@@ -346,43 +327,73 @@ def test_sensor_module_has_no_undefined_names():
             bound.add(node.id)
         elif isinstance(node, ast.arg):
             bound.add(node.arg)
-
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            bound.add(node.name)
     used = {
         n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)
     }
-    missing = sorted(used - bound)
-    assert not missing, f"sensor.py uses undefined names: {missing}"
+    return sorted(used - bound)
 
 
-def test_every_sensor_has_a_unique_key_and_a_translation():
+def test_ha_bound_modules_have_no_undefined_names():
+    """Every name a Home Assistant-bound module uses must be imported or defined.
+
+    0.3.0 shipped a sensor.py that dropped `_YESNO` from its import list. The
+    suite never executed the module, so the NameError surfaced on a live
+    instance as `ImportError: Exception importing
+    custom_components.tplink_m7200.sensor`, with the whole integration failing
+    to set up. Importing is not an option here; this static check closes the gap.
+    """
+    assert _HA_BOUND, "no Home Assistant-bound modules found"
+    for path in _HA_BOUND:
+        missing = _undefined_names(path.read_text())
+        assert not missing, f"{path.name} uses undefined names: {missing}"
+
+
+def test_the_undefined_name_check_catches_a_dropped_import():
+    assert _undefined_names("from x import a\nprint(a, b)\n") == ["b"]
+
+
+def _meta_keys():
+    """The string keys of sensor.py's `_META` dict literal."""
+    tree = ast.parse((_PKG / "sensor.py").read_text())
+    for node in tree.body:
+        if (
+            isinstance(node, ast.AnnAssign | ast.Assign)
+            and "_META" in {t.id for t in (node.targets if isinstance(node, ast.Assign) else [node.target])}
+        ):
+            assert isinstance(node.value, ast.Dict), "_META is not a dict literal"
+            return [ast.literal_eval(k) for k in node.value.keys]
+    raise AssertionError("sensor.py defines no _META")
+
+
+def test_every_reading_has_presentation_and_nothing_else_does():
+    """sensor.py looks _META up strictly by status.KEYS at setup.
+
+    A key status.py gains but sensor.py does not describe is a KeyError that
+    kills the whole sensor platform; a key only in _META is dead presentation.
+    """
+    meta = _meta_keys()
+    assert len(meta) == len(set(meta)), "duplicate keys in _META"
+    assert set(meta) == set(status.KEYS), set(meta) ^ set(status.KEYS)
+
+
+def test_every_reading_has_a_translation():
     """A key with no name in strings.json is an unnamed entity and a log error.
 
     It only shows up on hardware that reports that field, which is exactly the
     kind of gap that ships.
     """
-    keys = [r["key"] for r in _SENSOR_ROWS]
-    assert len(keys) == len(set(keys)), "duplicate sensor keys"
-
     strings = json.loads((_PKG / "strings.json").read_text())["entity"]["sensor"]
     icons = json.loads((_PKG / "icons.json").read_text())["entity"]["sensor"]
-    for row in _SENSOR_ROWS:
-        assert "translation_key" in row, f"{row['key']}: no translation_key"
-        assert row["translation_key"] in strings, f"{row['key']}: no name"
+    for key in status.KEYS:
+        assert key in strings, f"{key}: no name in strings.json"
     assert set(icons) <= set(strings), set(icons) - set(strings)
 
     # strings.json and its en.json copy must not drift apart.
     assert (_PKG / "strings.json").read_text() == (
         _PKG / "translations" / "en.json"
     ).read_text()
-
-
-def test_sensor_paths_are_all_reachable_from_a_status_payload():
-    """Every path is rooted in a top-level section the modem actually returns."""
-    sections = {"wan", "connectedDevices", "message", "battery"}
-    for row, raw in zip(_SENSOR_ROWS, _RAW_ROWS, strict=True):
-        section = re.search(r'path=\("(\w+)"', raw)
-        assert section, f"{row['key']}: no path"
-        assert section.group(1) in sections, f"{row['key']}: {section.group(1)}"
 
 
 def _main():
