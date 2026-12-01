@@ -39,6 +39,8 @@ TO_REDACT = {
     "gateway",
     "dns1",
     "dns2",
+    "wan_ip",  # the readings name ipv4/ipv6 by sensor key
+    "wan_ipv6",
     "ssid",
     "wpaKey",
     # session
@@ -49,8 +51,14 @@ TO_REDACT = {
 async def async_get_config_entry_diagnostics(
     hass: HomeAssistant, entry: M7200ConfigEntry
 ) -> dict[str, Any]:
-    """Return diagnostics for a config entry."""
+    """Return diagnostics for a config entry.
+
+    Both the payload and what it decoded to, so a bug report shows "the modem
+    said X" next to "we read it as Y".
+    """
+    snapshot = entry.runtime_data.data
     return {
         "entry": async_redact_data(entry.as_dict(), TO_REDACT),
-        "status": async_redact_data(entry.runtime_data.data or {}, TO_REDACT),
+        "status": async_redact_data(snapshot.raw, TO_REDACT),
+        "readings": async_redact_data(snapshot.readings, TO_REDACT),
     }
